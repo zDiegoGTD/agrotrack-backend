@@ -35,6 +35,11 @@ if (-not $Base) {
   $hosts = Get-Content (Join-Path $root 'infra\.aws-hosts.json') -Raw | ConvertFrom-Json
   $Base = $hosts.gateway
 }
+if (-not $Base -or $Base -notmatch '^https?://') {
+  Write-Host "No encontre la URL del API Gateway ('$Base'). Ejecuta el script desde infra\aws del repo" -ForegroundColor Red
+  Write-Host "(lee infra\.aws-hosts.json, que deja encender.ps1) o pasala con -Base https://..." -ForegroundColor Red
+  exit 1
+}
 $api = "$($Base.TrimEnd('/'))/api/kafka"
 $fallos = 0
 
