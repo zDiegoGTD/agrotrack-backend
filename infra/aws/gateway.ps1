@@ -46,7 +46,7 @@ if (-not $apiId -or $apiId -eq 'None') {
 # CORS: el navegador pregunta al Gateway, no al BFF. Se incluye la propia
 # Invoke URL: desde gateway-frontend.ps1 la app se sirve por ahi (HTTPS).
 $invokeCors = (Aws apigatewayv2 get-api --api-id $apiId --query 'ApiEndpoint' --output text).Trim()
-Aws apigatewayv2 update-api --api-id $apiId --cors-configuration "AllowOrigins=$invokeCors,$origen,http://localhost:4200,AllowMethods=GET,POST,PUT,DELETE,OPTIONS,AllowHeaders=Authorization,Content-Type,Accept,MaxAge=3600" | Out-Null
+Aws apigatewayv2 update-api --api-id $apiId --cors-configuration "AllowOrigins=$invokeCors,$origen,http://localhost:4200,AllowMethods=GET,POST,PUT,PATCH,DELETE,OPTIONS,AllowHeaders=Authorization,Content-Type,Accept,MaxAge=3600" | Out-Null
 
 # Secreto que el Gateway agrega a cada llamada al BFF (FiltroOrigenGateway):
 # asi el BFF niega lo que llegue directo a la EC2 sin pasar por aqui.

@@ -1,0 +1,129 @@
+# Examen Final Transversal (EFT): dónde se cumple cada requisito
+
+Arquitectura: **Angular + MSAL → Azure AD (Entra ID) → AWS API Gateway (JWT
+authorizer) → BFF → microservicios Spring Boot → PostgreSQL, RabbitMQ
+(2 nodos) y Kafka (3 Zookeeper + 3 brokers) con Kafka UI**, todo en EC2 con
+Docker Compose. En este caso de negocio el "pedido" es la **entrega**
+(`ms-agrotrack-deliveries`).
+
+## 1. Requisitos por capa
+
+### Identidad (IDaaS)
+
+| Requisito | Dónde |
+|---|---|
+| Tenant con usuarios, roles y scopes | Tenant de Entra ID; App Roles `ADMIN`, `JEFE_ACOPIO`, `PRODUCTOR`, `AUDITOR`; scope `access_as_user` ([07-azure-app-registration.md](07-azure-app-registration.md)) |
+| App registrada (clientId, redirect URIs) y API expuesta | **AgroTrack Web** (SPA, redirect a la Invoke URL y `localhost:4200`) y **AgroTrack API** (`api://<client-id>`) |
+| User flow de registro e inicio de sesión | Registro al primer ingreso: `POST /api/users/sincronizar` crea la cuenta pendiente y el admin la aprueba (`PUT /api/users/{id}/estado`) |
+| OIDC Authorization Code + PKCE | MSAL Angular (`@azure/msal-browser`) usa Auth Code + PKCE por defecto para SPA |
+
+### Frontend (Angular) — repo `frontend-agrotrack`
+
+MSAL con login/logout, `MsalGuard` + guard de rol, `MsalInterceptor` que pone
+el JWT en cada llamada al Gateway, y lectura de `roles`/`scp` desde
+`idTokenClaims`. Desplegado en `ec2-apps` (servicio `frontend` de
+[`infra/apps/compose.yml`](../infra/apps/compose.yml)) y servido por HTTPS a
+través del Gateway ([`gateway-frontend.ps1`](../infra/aws/gateway-frontend.ps1)).
+
+### API Manager (AWS API Gateway)
+
+| Requisito | Dónde |
+|---|---|
+| Una ruta por endpoint | [`infra/aws/gateway-rutas.ps1`](../infra/aws/gateway-rutas.ps1): 52 rutas `METODO /api/...` explícitas; borra el comodín `ANY /api/{proxy+}` |
+| Authorizer JWT (issuer + audience) | [`gateway.ps1`](../infra/aws/gateway.ps1): `azure-ad`, issuer `https://login.microsoftonline.com/<tenant>/v2.0`, audiencias `api://<client-id>` y `<client-id>`, scope `access_as_user` |
+| CORS mínimo | Solo la Invoke URL, la IP de apps y `localhost:4200`; métodos que usa el backend; cabeceras `Authorization, Content-Type, Accept` |
+| 200 / 401 / 403 coherentes | Sin token o vencido → 401 (Gateway); sin scope → 403 (Gateway); rol insuficiente → 403 (BFF). Demostración: [`probar-jwt.ps1`](../infra/aws/probar-jwt.ps1) |
+
+### Microservicios (Spring Boot)
+
+- 9 servicios: `bff`, `deliveries`, `catalog`, `notify`, `audit`, `report`,
+  `users`, `mq-admin`, `kafka-admin`.
+- El BFF vuelve a validar el JWT (firma con JWKS de Azure, `exp`, `iss`, `aud`
+  y rol) y además cada microservicio valida token y rol por endpoint.
+- PostgreSQL con entidades JPA, repositorios, Flyway y `application.yml` por
+  servicio. `.gitignore` en cada servicio (`target/`, `.env`, IDE).
+
+### RabbitMQ (cola de trabajo) — detalle en [11-pauta-ep3-ep4.md](11-pauta-ep3-ep4.md)
+
+- Nombres en `application.yml`; beans `Queue`, `Exchange` y `Binding` en
+  clases `@Configuration` separadas.
+- `notify` consume con `@RabbitListener`, ACK manual (`basicAck`/`basicNack`),
+  3 reintentos y luego **DLQ** con log `[dlq]`.
+- 3 colas (`q.cmd.email`, `q.cmd.receipt`, `q.cmd.voucher`) cada una con DLQ;
+  exchanges **direct** y **topic**; clúster de **2 nodos**
+  ([`infra/mq/compose.yml`](../infra/mq/compose.yml)).
+- `mq-admin`: API REST para crear/eliminar colas, exchanges y bindings con DTO
+  validados (`@Valid`).
+
+### Kafka (stream) — detalle en [12-pauta-ep5.md](12-pauta-ep5.md)
+
+| Requisito | Dónde |
+|---|---|
+| 3 ZK + 3 brokers + Kafka UI | [`infra/kafka/compose.yml`](../infra/kafka/compose.yml) |
+| 2 tópicos, 3 particiones, 3 réplicas, retención y cleanup | `deliveries.events` (delete, 7 d) y `audit.timeline` (compact,delete, 30 d); `min.insync.replicas=2` |
+| Productores con DTO y serializers | `Envelope` / `ResumenTimeline` con `StringSerializer` (clave) + `JsonSerializer` |
+| Consumidores con `@KafkaListener` y errores | Validación, logs, `DefaultErrorHandler` (3 intentos) y `<tópico>.DLT` |
+| **Dos grupos leyendo el mismo tópico** | `audit-consumer` (auditoría) y `report-consumer` (analítica) leen **`deliveries.events`** completo cada uno |
+| **Clave de mensaje** | El código de la entrega (`env.subject()`) en `PublicadorMensajeria` |
+| Administrador | `kafka-admin`: crear, modificar config, aumentar particiones, listar, eliminar tópicos; listar/inspeccionar consumer groups y mover offsets |
+
+**Efecto de la clave:** la partición es `hash(clave) % 3`. Todos los eventos de
+la misma entrega caen en la misma partición y Kafka garantiza orden dentro de
+una partición, así que `CREADA → RECIBIDA → DESPACHADA` se leen en orden. Entre
+entregas distintas no hay orden global, y eso permite paralelizar (un hilo por
+partición). Si se aumentan las particiones, las claves se redistribuyen.
+
+### Despliegue
+
+3 EC2 (`ec2-apps`, `ec2-mq`, `ec2-kafka`) con security groups por rol e IP
+elástica en apps ([`crear.ps1`](../infra/aws/crear.ps1)). **Toda la solución
+corre en Docker Compose**: apps (Postgres, 9 microservicios y frontend),
+RabbitMQ y Kafka, cada stack en su instancia ([infra/README.md](../infra/README.md)).
+
+## 2. Guion del flujo (demo)
+
+```powershell
+cd infra\aws; .\encender.ps1; .\abrir-demo.ps1
+```
+
+1. **Login**: abrir la Invoke URL en incógnito → Microsoft → volver con sesión.
+   En DevTools → Network mostrar el `Authorization: Bearer` y pegar el token en
+   jwt.ms (`iss`, `aud`, `roles`, `scp`, `exp`).
+2. **Validación**: `.\probar-jwt.ps1` → 401 sin token, 401 token alterado,
+   403 sin rol, 200 válido. Explicar que el BFF repite la validación.
+3. **Persistencia**: crear una entrega desde el frontend (`POST /api/deliveries`).
+   En la EC2: `docker exec -it at-postgres psql -U agro_deliveries -d agro_deliveries -c "select codigo, estado from entrega order by id desc limit 3;"`.
+4. **RabbitMQ**: Management UI (`http://<ip-mq>:15672`) → *Queues*: el mensaje
+   pasa por `q.cmd.email` y se consume. Para el fallo: publicar un mensaje
+   inválido desde la UI (*Publish message* en `q.cmd.email`) → aparece en
+   `q.cmd.email.dlq` y en `docker logs at-notify | grep dlq`.
+5. **Kafka**: Kafka UI (`http://<ip-kafka>:8080`) → *Topics →
+   deliveries.events → Messages*: clave = código de la entrega, partición y
+   offset. *Consumers*: `audit-consumer` y `report-consumer` con su lag (0 si
+   están al día; detener `at-report` y crear otra entrega para mostrar lag 1).
+
+## 3. Conceptos para explicar
+
+- **JWT**: header.payload.firma (Base64URL). Claims: `iss` (quién lo emitió:
+  Azure), `aud` (para quién: nuestra API), `exp`/`nbf` (vigencia), `roles`,
+  `scp`, `oid`. La firma RS256 se verifica con la clave pública del JWKS; si se
+  altera un byte, la firma no calza → 401.
+- **Cola vs stream**: en la cola (RabbitMQ) cada mensaje es trabajo que
+  consume **un** consumidor y desaparece al hacer ACK. En el stream (Kafka) el
+  evento queda en un log retenido; cada consumer group lleva su propio offset
+  y todos leen todo, incluso pueden releer.
+- **DLQ**: destino de los mensajes que no se pudieron procesar (inválidos o
+  reintentos agotados). Evita perderlos y evita que bloqueen la cola; se
+  revisan, corrigen y reprocesan.
+- **3 Zookeeper**: guardan los metadatos del clúster y eligen el controller;
+  con quórum 2 de 3 tolera la caída de 1 nodo. **3 brokers** con réplica 3 y
+  `min.insync.replicas=2`: si cae un broker otro asume como líder de sus
+  particiones y se sigue escribiendo con `acks=all`.
+- **Partición** (unidad de paralelismo y orden), **réplica** (copia en otro
+  broker), **clave** (decide la partición), **retención** (cuánto tiempo se
+  guarda; `compact` deja el último valor por clave), **consumer group**
+  (consumidores que se reparten las particiones), **offset** (posición leída),
+  **lag** (último offset del tópico − offset confirmado del grupo).
+- **Administración**: `mq-admin` (`/api/mq/...`) y `kafka-admin`
+  (`/api/kafka/...`) por API REST protegida con rol ADMIN, más las consolas
+  RabbitMQ Management y Kafka UI. Los recursos del sistema están protegidos (403).
