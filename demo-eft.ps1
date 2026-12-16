@@ -189,9 +189,9 @@ Info 'Usuarios: li.peralta@duocuc.cl (4 roles), jefe.acopio@, productor@, audito
 Paso 'En el navegador: http://localhost:4200 (ventana de incognito) -> "Iniciar sesion con Microsoft"'
 Decir 'MSAL usa Authorization Code + PKCE. El MsalInterceptor agrega el JWT a cada llamada al API Manager; los guards leen roles y scopes de los claims.'
 Decir 'Un usuario nuevo queda PENDIENTE hasta que el ADMIN lo aprueba en Usuarios (registro al primer ingreso).'
-Paso 'DevTools (F12) -> Network -> una llamada a localhost:8000 -> cabecera Authorization. Pega el token en https://jwt.ms'
+Paso 'Menu "Mi sesion" (localhost:4200/sesion): roles, scp, iss, aud, exp e iat leidos del token. Opcional: pegarlo en https://jwt.io'
 Decir 'Claims: iss (quien lo emite: Azure), aud (para quien: nuestra API), exp/nbf (vigencia), roles, scp, oid. La firma RS256 se valida con la clave publica del JWKS.'
-Abrir 'https://jwt.ms'
+Abrir 'http://localhost:4200/sesion'
 Pausa 'Cuando hayas iniciado sesion, Enter'
 
 if (-not $Token) {

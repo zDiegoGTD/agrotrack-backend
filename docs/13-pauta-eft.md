@@ -127,7 +127,7 @@ ADMIN lo aprueba en **Usuarios** (registro al primer ingreso).
 
 1. **Login**: abrir http://localhost:4200 en incógnito → Microsoft → volver con
    sesión. En DevTools → Network mostrar el `Authorization: Bearer` hacia
-   `localhost:8000` y pegar el token en jwt.ms (`iss`, `aud`, `roles`, `scp`, `exp`).
+   `localhost:8000` y pegar el claims en **Mi sesión** (`localhost:4200/sesion`) o jwt.io.
 2. **Validación**: `.\probar-gateway.ps1` → 401 sin token, 401 token
    alterado, 404 ruta no declarada, 200 con token válido. El BFF vuelve a
    validar: `curl http://localhost:8081` ya no está expuesto, solo se entra por el gateway.
