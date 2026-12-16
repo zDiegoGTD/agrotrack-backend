@@ -1,32 +1,29 @@
 ﻿<#
 .SYNOPSIS
   AgroTrack - Examen Final Transversal (DSY1107). Script unico para cualquier PC
-  con Windows y Docker Desktop:
+  con Windows y Docker Desktop.
 
-    1. Comprueba Docker y la memoria
-    2. Descarga backend y frontend de GitHub (sin git) y prepara la demo local
-    3. Levanta TODA la solucion con Docker Compose (21 contenedores):
-       Postgres, RabbitMQ x2, Zookeeper x3, Kafka x3, Kafka UI,
-       9 microservicios, API Manager (gateway) y frontend
-    4. Recorre la pauta IE1..IE12 y el flujo del EFT, paso a paso,
-       con pausas para mostrar cada cosa en pantalla
-    5. Repasa los conceptos que hay que explicar
-
-  Uso (PowerShell, desde cualquier carpeta):
-    powershell -ExecutionPolicy Bypass -File .\demo-eft.ps1
-
-  Opciones:
-    -Carpeta  donde se instala (por defecto Escritorio\agrotrack-eft)
-    -SoloDemo no descarga ni levanta: recorre la demo sobre lo ya levantado
-    -SinPausas  corre todo de corrido (para ensayar)
-    -Bajar    detiene todos los contenedores
+  Modos (los usan los .bat de la carpeta EFT-AgroTrack):
+    (sin opciones)  verifica el PC, prepara, levanta, comprueba y hace la demo guiada
+    -Actualizar     antes de levantar baja la ultima version de GitHub (si hay internet;
+                    si no, usa la copia local). Conserva la configuracion local.
+    -SinDemo        prepara, levanta y comprueba; no entra a la demo
+    -SoloDemo       no descarga ni compila: comprueba (y repara) y hace la demo
+    -Verificar      solo la lista de chequeo (y repara si algo falla)
+    -Reparar        recrea lo que este caido y vuelve a comprobar
+    -Bajar          detiene todo (los datos se conservan)
+    -SinPausas      demo de corrido, para ensayar
+    -Token <jwt>    token de Azure; si falta, se pide durante la demo
 #>
 param(
   [string]$Carpeta = (Join-Path ([Environment]::GetFolderPath('Desktop')) 'agrotrack-eft'),
+  [switch]$Actualizar,
+  [switch]$SinDemo,
   [switch]$SoloDemo,
-  [switch]$SinPausas,
+  [switch]$Verificar,
+  [switch]$Reparar,
   [switch]$Bajar,
-  # Token de Azure (sin 'Bearer'); si falta, se pide durante la demo
+  [switch]$SinPausas,
   [string]$Token
 )
 $ErrorActionPreference = 'Continue'
@@ -39,6 +36,8 @@ $REPO_FRONT = 'https://github.com/zDiegoGTD/frontend-agrotrack/archive/refs/head
 $TENANT  = 'e69caae6-a22e-4fe8-a4f9-b2193f71d249'
 $API_ID  = '0854db31-d5a2-4c91-b41c-1da9e7393c52'
 $WEB_ID  = '50194be6-68b9-4337-87a2-1c8cc3c23b18'
+$TOTAL   = 21
+$PUERTOS = 4200, 8000, 8080, 15672, 15673, 5672, 5673, 9092, 9093, 9094, 8082, 8083, 8085, 8086, 8087, 8088, 8089
 
 $back  = Join-Path $Carpeta 'agrotrack-backend'
 $front = Join-Path $back 'frontend-agrotrack'
@@ -50,9 +49,11 @@ function Paso([string]$t)   { Write-Host "`n>> $t" -ForegroundColor Yellow }
 function Info([string]$t)   { Write-Host "   $t" -ForegroundColor Gray }
 function Bien([string]$t)   { Write-Host "   OK  $t" -ForegroundColor Green }
 function Mal([string]$t)    { Write-Host "   !!  $t" -ForegroundColor Red }
+function Aviso([string]$t)  { Write-Host "   ..  $t" -ForegroundColor DarkYellow }
 function Decir([string]$t)  { Write-Host "   DECIR: $t" -ForegroundColor Magenta }
 function Pausa([string]$t = 'Enter para continuar') { if (-not $SinPausas) { Read-Host "`n   [$t]" | Out-Null } }
 function Abrir([string]$url) { try { Start-Process $url } catch { Info "Abre a mano: $url" } }
+function Salir([int]$c) { exit $c }
 
 function Buscar-Docker {
   $c = (Get-Command docker -ErrorAction SilentlyContinue).Source
@@ -63,66 +64,113 @@ function Buscar-Docker {
   return $null
 }
 $docker = Buscar-Docker
+if ($docker) { $env:Path = (Split-Path $docker) + ';' + $env:Path }   # docker-credential-* y compose junto a docker.exe
+function Docker-Responde([int]$seg = 20) {
+  $j = Start-Job -ScriptBlock { param($d) & $d info --format '{{.ServerVersion}}' 2>$null } -ArgumentList $script:docker
+  $ok = (Wait-Job $j -Timeout $seg) -and (Receive-Job $j)
+  Remove-Job $j -Force -ErrorAction SilentlyContinue
+  return [bool]$ok
+}
 function D { & $docker @args 2>&1 | ForEach-Object { "$_" } }
 function Dx([string]$cont, [string]$cmd) { & $docker exec $cont sh -c $cmd 2>&1 | ForEach-Object { "$_" } }
-
 function Compose-Args {
   @('compose', '-p', 'agrotrack', '--env-file', (Join-Path $demo '.env.demo'),
     '-f', (Join-Path $back 'infra\mq\compose.yml'), '-f', (Join-Path $back 'infra\kafka\compose.yml'),
     '-f', (Join-Path $back 'infra\apps\compose.yml'), '-f', (Join-Path $demo 'compose.yml'))
 }
-
-# ------------------------------------------------------------------ 1. requisitos
-Titulo 'AgroTrack - EFT DSY1107 - demo local completa'
-if (-not $docker) {
-  Mal 'No encuentro Docker. Instala Docker Desktop: https://www.docker.com/products/docker-desktop/'
-  Info 'O con winget:  winget install -e --id Docker.DockerDesktop   (luego reinicia y abre Docker Desktop)'
-  exit 1
+function Compose { Push-Location (Join-Path $back 'infra'); try { & $docker @(Compose-Args) @args 2>&1 | ForEach-Object { "$_" } } finally { Pop-Location } }
+function Http([string]$url, [hashtable]$h = @{}) {
+  try { return [int](Invoke-WebRequest $url -Headers $h -UseBasicParsing -TimeoutSec 10).StatusCode }
+  catch { if ($_.Exception.Response) { return [int]$_.Exception.Response.StatusCode } else { return 0 } }
 }
-& $docker info *> $null
-if ($LASTEXITCODE -ne 0) {
-  Info 'Docker esta instalado pero no corriendo: abro Docker Desktop y espero...'
-  foreach ($exe in "$env:ProgramFiles\Docker\Docker\Docker Desktop.exe", "$env:LOCALAPPDATA\Programs\DockerDesktop\Docker Desktop.exe") {
-    if (Test-Path $exe) { Start-Process $exe; break }
+function Hay-Internet { (Http 'https://github.com') -in 200, 301, 302 }
+
+# ------------------------------------------------------------------ 1. el PC
+function Revisar-PC {
+  Paso 'Revisando el PC'
+  if (-not $script:docker) {
+    Mal 'Docker no esta instalado. Instala Docker Desktop: https://www.docker.com/products/docker-desktop/'
+    Info 'O en PowerShell como administrador:  winget install -e --id Docker.DockerDesktop   (luego reinicia el PC)'
+    Salir 1
   }
-  $limite = (Get-Date).AddMinutes(4)
-  do { Start-Sleep 5; & $docker info *> $null } while ($LASTEXITCODE -ne 0 -and (Get-Date) -lt $limite)
-  if ($LASTEXITCODE -ne 0) { Mal 'Docker no respondio. Abre Docker Desktop, espera a que diga "Engine running" y vuelve a correr el script.'; exit 1 }
+  if (-not (Docker-Responde 20)) {
+    if (Get-Process 'com.docker.backend' -ErrorAction SilentlyContinue) {
+      Aviso 'Docker Desktop esta abierto pero no responde (colgado): lo reinicio junto con WSL...'
+      Get-Process 'Docker Desktop', 'com.docker.backend' -ErrorAction SilentlyContinue | Stop-Process -Force -Confirm:$false -ErrorAction SilentlyContinue
+      & wsl.exe --shutdown 2>$null | Out-Null
+      Start-Sleep 5
+    } else { Aviso 'Docker Desktop no esta corriendo: lo abro...' }
+    foreach ($exe in "$env:ProgramFiles\Docker\Docker\Docker Desktop.exe", "$env:LOCALAPPDATA\Programs\DockerDesktop\Docker Desktop.exe") {
+      if (Test-Path $exe) { Start-Process $exe; break }
+    }
+    Info 'esperando a Docker (hasta 5 min)...'
+    $limite = (Get-Date).AddMinutes(5)
+    do { Start-Sleep 5 } until ((Docker-Responde 15) -or (Get-Date) -gt $limite)
+    if (-not (Docker-Responde 15)) { Mal 'Docker no respondio. Abre Docker Desktop, espera "Engine running" y vuelve a ejecutar.'; Salir 1 }
+  }
+  Bien "Docker $((& $docker version --format '{{.Server.Version}}') 2>$null) corriendo"
+  $os = (& $docker info --format '{{.OSType}}') 2>$null
+  if ($os -ne 'linux') { Mal "Docker esta en modo '$os'. Clic derecho en el icono de Docker -> 'Switch to Linux containers'."; Salir 1 }
+  $memDocker = [math]::Round(([double]((& $docker info --format '{{.MemTotal}}') 2>$null)) / 1GB, 1)
+  if ($memDocker -lt 7) { Mal "Docker tiene $memDocker GB de memoria; necesita ~8 GB. Cierra programas o sube el limite de WSL (%UserProfile%\.wslconfig: memory=10GB)." }
+  else { Bien "memoria para Docker: $memDocker GB" }
+  $libre = [math]::Round((Get-PSDrive C).Free / 1GB)
+  if ($libre -lt 15) { Mal "Quedan $libre GB libres en C:; las imagenes ocupan ~8 GB. Libera espacio." } else { Bien "disco libre: $libre GB" }
+
+  $script:internet = Hay-Internet
+  if ($script:internet) {
+    Bien 'internet disponible'
+    try {
+      $fecha = [DateTime]::Parse((Invoke-WebRequest 'https://login.microsoftonline.com' -Method Head -UseBasicParsing -TimeoutSec 10).Headers.Date).ToUniversalTime()
+      $desfase = [math]::Abs(((Get-Date).ToUniversalTime() - $fecha).TotalMinutes)
+      if ($desfase -gt 3) { Mal "El reloj del PC esta desfasado $([math]::Round($desfase)) min: los tokens se rechazan. Configuracion -> Hora -> 'Sincronizar ahora'." }
+      else { Bien 'reloj sincronizado (los tokens no se rechazan por hora)' }
+    } catch { Aviso 'no pude comprobar la hora contra Microsoft' }
+  } else { Aviso 'sin internet: se usa la copia local. El login de Azure y la primera compilacion SI necesitan internet.' }
+
+  # Puertos: solo molestan si los usa otro programa (no nuestros contenedores)
+  $nuestros = @(& $docker ps --filter 'name=at-' -q 2>$null).Count
+  if ($nuestros -lt $TOTAL) {
+    $ocupados = foreach ($p in $PUERTOS) {
+      Get-NetTCPConnection -LocalPort $p -State Listen -ErrorAction SilentlyContinue | ForEach-Object {
+        $proc = (Get-Process -Id $_.OwningProcess -ErrorAction SilentlyContinue).ProcessName
+        if ($proc -notmatch 'docker|wslrelay|vpnkit|com\.docker') { "$p ($proc, pid $($_.OwningProcess))" }
+      }
+    }
+    if ($ocupados) { Mal "Puertos ocupados por otros programas: $($ocupados -join ', '). Cierra esos programas o reinicia el PC."; Salir 1 }
+    Bien 'puertos libres'
+  }
 }
-Bien "Docker $((& $docker version --format '{{.Server.Version}}') 2>$null)"
-$ramGb = [math]::Round((Get-CimInstance Win32_ComputerSystem).TotalPhysicalMemory / 1GB)
-if ($ramGb -lt 12) { Mal "El PC tiene $ramGb GB de RAM; la solucion completa usa ~9 GB. Cierra otros programas." } else { Bien "RAM: $ramGb GB" }
 
-if ($Bajar) {
-  if (Test-Path $demo) { Push-Location (Join-Path $back 'infra'); & $docker @(Compose-Args) down 2>&1 | Out-Null; Pop-Location }
-  Bien 'Contenedores detenidos (los datos se conservan; usa "down -v" para borrarlos).'; exit 0
+# ------------------------------------------------------------------ 2. codigo fuente
+function Descargar-Zip([string]$url, [string]$destino) {
+  $zip = Join-Path $env:TEMP ("agrotrack-" + [guid]::NewGuid().ToString('N') + '.zip')
+  $tmp = Join-Path $env:TEMP ("agrotrack-x-" + [guid]::NewGuid().ToString('N'))
+  try {
+    Invoke-WebRequest $url -OutFile $zip -UseBasicParsing -TimeoutSec 180
+    Expand-Archive $zip $tmp -Force
+    $raiz = (Get-ChildItem $tmp | Select-Object -First 1).FullName
+    New-Item -ItemType Directory -Force $destino | Out-Null
+    # /MIR deja la carpeta igual a GitHub; se conservan la configuracion local y el frontend anidado
+    robocopy $raiz $destino /MIR /XD frontend-agrotrack node_modules target logs /XF .env.demo /NFL /NDL /NJH /NJS /NP | Out-Null
+    return ($LASTEXITCODE -lt 8)
+  } catch { return $false }
+  finally { Remove-Item $zip, $tmp -Recurse -Force -ErrorAction SilentlyContinue }
 }
 
-# ------------------------------------------------------------------ 2. descarga y preparacion
-if (-not $SoloDemo) {
-  Titulo 'Preparacion: codigo fuente y configuracion'
-  New-Item -ItemType Directory -Force $Carpeta | Out-Null
-  if (-not (Test-Path (Join-Path $back 'infra\demo\compose.yml'))) {
-    Paso 'Descargando backend desde GitHub'
-    $zip = Join-Path $env:TEMP 'agrotrack-backend.zip'
-    Invoke-WebRequest $REPO_BACK -OutFile $zip -UseBasicParsing
-    $tmp = Join-Path $env:TEMP 'agrotrack-back-x'; Remove-Item $tmp -Recurse -Force -ErrorAction SilentlyContinue
-    Expand-Archive $zip $tmp -Force
-    Move-Item (Get-ChildItem $tmp | Select-Object -First 1).FullName $back
-    Bien "backend en $back"
-  } else { Bien "backend ya estaba en $back" }
+function Preparar-Codigo {
+  Paso 'Codigo fuente'
+  $hayCopia = Test-Path (Join-Path $demo 'compose.yml')
+  $hayFront = Test-Path (Join-Path $front 'package.json')
+  if (($Actualizar -or -not $hayCopia -or -not $hayFront) -and $script:internet) {
+    if (Descargar-Zip $REPO_BACK $back)   { Bien 'backend al dia con GitHub' } else { Aviso 'no pude bajar el backend; uso la copia local' }
+    if (Descargar-Zip $REPO_FRONT $front) { Bien 'frontend al dia con GitHub' } else { Aviso 'no pude bajar el frontend; uso la copia local' }
+  } elseif ($hayCopia -and $hayFront) { Bien "uso la copia local ($back)" }
+  if (-not (Test-Path (Join-Path $demo 'compose.yml')) -or -not (Test-Path (Join-Path $front 'package.json'))) {
+    Mal 'No hay codigo fuente y no se pudo descargar. Conecta internet y vuelve a ejecutar.'; Salir 1
+  }
 
-  if (-not (Test-Path (Join-Path $front 'package.json'))) {
-    Paso 'Descargando frontend desde GitHub'
-    $zip = Join-Path $env:TEMP 'agrotrack-frontend.zip'
-    Invoke-WebRequest $REPO_FRONT -OutFile $zip -UseBasicParsing
-    $tmp = Join-Path $env:TEMP 'agrotrack-front-x'; Remove-Item $tmp -Recurse -Force -ErrorAction SilentlyContinue
-    Expand-Archive $zip $tmp -Force
-    Move-Item (Get-ChildItem $tmp | Select-Object -First 1).FullName $front
-    Bien "frontend en $front"
-  } else { Bien 'frontend ya estaba' }
-
-  Paso 'Configurando el frontend para la demo local (MSAL -> gateway :8000)'
+  # Configuracion de la demo local (idempotente)
   $envAzure = @"
 // Demo local: login real de Azure (MSAL) -> gateway local :8000 -> BFF.
 export const environment = {
@@ -148,25 +196,165 @@ export const environment = {
     $txt = $txt -replace 'RUN npm run build', "ARG CONFIG=production`nRUN npx ng build --configuration `$CONFIG"
     [IO.File]::WriteAllText($df, $txt, (New-Object Text.UTF8Encoding $false))
   }
-  Bien 'environment.azure.ts y Dockerfile listos'
-
-  Paso 'Levantando la solucion completa (la primera vez tarda 10-20 min: compila 11 imagenes)'
-  & powershell -ExecutionPolicy Bypass -File (Join-Path $demo 'levantar.ps1')
+  $envFile = Join-Path $demo '.env.demo'
+  if (-not (Test-Path $envFile)) { Copy-Item (Join-Path $demo '.env.demo.example') $envFile }
+  $lineas = Get-Content $envFile
+  foreach ($par in @("AZURE_TENANT_ID=$TENANT", "AZURE_API_CLIENT_ID=$API_ID", "AZURE_ISSUER_URI=https://login.microsoftonline.com/$TENANT/v2.0", 'CORS_ORIGENES=http://localhost:4200')) {
+    $k = $par.Split('=')[0]; $lineas = @($lineas | Where-Object { $_ -notmatch "^$k=" }) + $par
+  }
+  if (-not ($lineas -match '^GATEWAY_SECRETO=.+')) {
+    $b = New-Object byte[] 32; [Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($b)
+    $lineas = @($lineas | Where-Object { $_ -notmatch '^GATEWAY_SECRETO=' }) + ('GATEWAY_SECRETO=' + [Convert]::ToBase64String($b).TrimEnd('=').Replace('+', '-').Replace('/', '_'))
+  }
+  $lineas | Set-Content $envFile -Encoding ASCII
+  Bien 'frontend, Azure y secretos configurados'
 }
 
-# ------------------------------------------------------------------ 3. esperar a que todo este sano
-Paso 'Esperando a que los 21 contenedores esten sanos'
-$limite = (Get-Date).AddMinutes(10)
-do {
-  $lineas = @(& $docker ps --filter 'name=at-' --format '{{.Names}}|{{.Status}}' 2>$null)
-  $pend = @($lineas | Where-Object { $_ -match 'starting|unhealthy|Restarting' })
-  if ($lineas.Count -ge 21 -and $pend.Count -eq 0) { break }
-  Info "$($lineas.Count) arriba, $($pend.Count) arrancando..."; Start-Sleep 10
-} while ((Get-Date) -lt $limite)
-if ($pend.Count -or $lineas.Count -lt 21) {
-  Mal "No todo quedo sano ($($lineas.Count) contenedores). Reintento el arranque una vez (RabbitMQ a veces tarda la primera vez)."
-  Push-Location (Join-Path $back 'infra'); & $docker @(Compose-Args) up -d 2>&1 | Out-Null; Pop-Location; Start-Sleep 60
+# ------------------------------------------------------------------ 3. levantar, esperar, reparar
+function Estado {
+  @(& $docker ps -a --filter 'name=at-' --format '{{.Names}}|{{.Status}}' 2>$null) | ForEach-Object {
+    $n, $st = $_.Split('|', 2)
+    [pscustomobject]@{ Nombre = $n; Estado = $st; Ok = ($st -match '^Up' -and $st -notmatch 'starting|unhealthy') }
+  }
 }
+
+function Levantar([switch]$Compilar) {
+  # El perfil de desarrollo (infra/local) usa los mismos nombres de contenedor
+  Push-Location (Join-Path $back 'infra')
+  & $docker compose --env-file (Join-Path $back 'infra\.env.example') -f (Join-Path $back 'infra\local\compose.yml') down 2>&1 | Out-Null
+  Pop-Location
+  # Por etapas: arrancar 21 contenedores a la vez puede saturar (y colgar) Docker en PCs con poca memoria
+  $infra = 'postgres', 'rabbit-1', 'rabbit-2', 'zk-1', 'zk-2', 'zk-3', 'kafka-1', 'kafka-2', 'kafka-3', 'kafka-ui'
+  for ($i = 1; $i -le 3; $i++) {
+    $ok = $true
+    if ($Compilar) {
+      Info "compilando las imagenes (intento $i/3; la 1a vez tarda 10-20 min)..."
+      $out = Compose build; if ($LASTEXITCODE -ne 0) { $ok = $false }
+    }
+    if ($ok) {
+      Info 'etapa 1: base de datos, RabbitMQ y Kafka...'
+      $out = Compose up -d @infra; if ($LASTEXITCODE -ne 0) { $ok = $false }
+    }
+    if ($ok) {
+      $limite = (Get-Date).AddMinutes(4)
+      do { Start-Sleep 10; $listos = @(Estado | Where-Object { $_.Ok -and ($infra -contains ($_.Nombre -replace '^at-', '')) }).Count }
+      until ($listos -ge $infra.Count -or (Get-Date) -gt $limite)
+      Info "etapa 2: microservicios, gateway y frontend ($listos/$($infra.Count) de infraestructura listos)..."
+      $out = Compose up -d; if ($LASTEXITCODE -ne 0) { $ok = $false }
+    }
+    if ($ok) { return $true }
+    $out | Select-String -Pattern 'error|failed' | Select-Object -Last 4 | ForEach-Object { Aviso $_ }
+    if (-not (Docker-Responde 20)) { Aviso 'Docker dejo de responder'; Revisar-PC }
+    Start-Sleep 20
+  }
+  return $false
+}
+
+function Esperar-Sanos([int]$minutos = 12) {
+  Paso "Esperando a que los $TOTAL contenedores esten sanos"
+  $limite = (Get-Date).AddMinutes($minutos); $ultimoEmpuje = Get-Date
+  while ((Get-Date) -lt $limite) {
+    $e = @(Estado); $ok = @($e | Where-Object Ok).Count
+    if ($e.Count -ge $TOTAL -and $ok -eq $e.Count) { Bien "$ok/$TOTAL contenedores sanos"; return $true }
+    Info "$ok/$TOTAL sanos..."
+    # Si algo quedo detenido (p. ej. arranco antes que RabbitMQ/Kafka), se vuelve a empujar cada 2 min
+    if (((Get-Date) - $ultimoEmpuje).TotalMinutes -ge 2 -and ($e | Where-Object { $_.Estado -match '^Exited|^Created|unhealthy' })) {
+      Aviso 'reintentando los servicios detenidos...'; Compose up -d | Out-Null; $ultimoEmpuje = Get-Date
+    }
+    Start-Sleep 10
+  }
+  Estado | Where-Object { -not $_.Ok } | ForEach-Object { Mal "$($_.Nombre): $($_.Estado)" }
+  return $false
+}
+
+function Reparar-Todo([switch]$Forzar) {
+  Titulo 'Reparacion automatica'
+  $malos = @(Estado | Where-Object { -not $_.Ok } | ForEach-Object { $_.Nombre -replace '^at-', '' })
+  if (@(Estado).Count -lt $TOTAL) { Aviso 'faltan contenedores: los creo'; Levantar | Out-Null }
+  elseif ($malos) {
+    Aviso "recreo: $($malos -join ', ')"
+    Compose up -d --force-recreate @malos | Out-Null
+  } elseif (-not $Forzar) {
+    Bien 'todos los contenedores estan sanos: no hace falta recrear nada'; return
+  } else {
+    Aviso 'todo esta arriba pero algo no responde: reinicio los servicios de aplicacion'
+    Compose restart mq-admin kafka-admin catalog deliveries notify audit report users bff gateway | Out-Null
+  }
+  Esperar-Sanos 10 | Out-Null
+}
+
+# ------------------------------------------------------------------ 4. lista de chequeo
+function Chequeo {
+  Titulo 'Lista de chequeo'
+  $fallos = 0
+  function C([bool]$ok, [string]$m) { if ($ok) { Bien $m } else { Mal $m; $script:fallosChequeo++ } }
+  $script:fallosChequeo = 0
+  $e = @(Estado); $ok = @($e | Where-Object Ok).Count
+  C ($ok -ge $TOTAL) "contenedores sanos: $ok/$TOTAL"
+  C ((Http 'http://localhost:4200') -eq 200) 'frontend responde en http://localhost:4200'
+  C ((Http 'http://localhost:8000/actuator/health') -eq 200) 'API Manager (gateway) arriba en :8000'
+  C ((Http 'http://localhost:8000/api/me') -eq 401) 'gateway rechaza llamadas sin token (401)'
+  $oidc = Dx at-gateway "wget -qO- https://login.microsoftonline.com/$TENANT/v2.0/.well-known/openid-configuration 2>/dev/null | head -c 400"
+  C (($oidc -join '') -match $TENANT) 'el gateway llega a Azure (JWKS) para validar firmas'
+  C ((Dx at-postgres 'pg_isready -q && echo listo') -match 'listo') 'PostgreSQL acepta conexiones'
+  try {
+    $envD = Get-Content (Join-Path $demo '.env.demo') | Where-Object { $_ -match '=' -and $_ -notmatch '^#' } | ConvertFrom-StringData
+    $h = @{ Authorization = 'Basic ' + [Convert]::ToBase64String([Text.Encoding]::ASCII.GetBytes("$($envD.RABBITMQ_USER):$($envD.RABBITMQ_PASSWORD)")) }
+    $nodos = @((Invoke-RestMethod 'http://localhost:15672/api/nodes' -Headers $h -TimeoutSec 10) | Where-Object running).Count
+    $colas = @((Invoke-RestMethod 'http://localhost:15672/api/queues' -Headers $h -TimeoutSec 10) | Where-Object { $_.name -like 'q.cmd.*' }).Count
+  } catch { $nodos = 0; $colas = 0 }
+  C ($nodos -eq 2) "RabbitMQ: $nodos/2 nodos en el cluster"
+  C ($colas -ge 6) "RabbitMQ: $colas/6 colas (3 de trabajo + 3 DLQ)"
+  $ids = (Dx at-zk-1 'zookeeper-shell localhost:2181 ls /brokers/ids 2>/dev/null | tail -1') -join ''
+  C ($ids -match '1, 2, 3') "Kafka: brokers registrados en Zookeeper $ids"
+  $top = (Dx at-kafka-1 'kafka-topics --bootstrap-server kafka-1:29092 --list 2>/dev/null') -join ' '
+  C ($top -match 'deliveries\.events' -and $top -match 'audit\.timeline') 'Kafka: topicos deliveries.events y audit.timeline'
+  foreach ($g in 'audit-consumer', 'report-consumer') {
+    $st = (Dx at-kafka-1 "kafka-consumer-groups --bootstrap-server kafka-1:29092 --describe --group $g --state 2>/dev/null | tail -1") -join ''
+    C ($st -match 'Stable') "Kafka: grupo $g estable"
+  }
+  C ((Http 'http://localhost:8080') -eq 200) 'Kafka UI responde en http://localhost:8080'
+  return $script:fallosChequeo
+}
+
+# ================================================================== flujo principal
+Titulo 'AgroTrack - EFT DSY1107 - demo local completa'
+Revisar-PC
+
+if ($Bajar) {
+  if (Test-Path (Join-Path $demo 'compose.yml')) { Compose stop | Out-Null }
+  Bien 'Contenedores detenidos (los datos se conservan).'; Salir 0
+}
+
+if (-not ($SoloDemo -or $Verificar -or $Reparar)) {
+  Titulo 'Preparacion'
+  Preparar-Codigo
+  Paso 'Levantando la solucion completa'
+  if (-not (Levantar -Compilar)) { Mal 'Docker Compose fallo 3 veces. Revisa internet (descarga de imagenes) y vuelve a ejecutar.'; Salir 1 }
+  Esperar-Sanos | Out-Null
+} elseif (-not (Test-Path (Join-Path $demo 'compose.yml'))) {
+  Mal "No encuentro el proyecto en $back. Ejecuta primero 1-INSTALAR-Y-LEVANTAR.bat."; Salir 1
+} else {
+  # SoloDemo / Verificar / Reparar: si esta apagado, se levanta sin compilar
+  if (@(Estado | Where-Object Ok).Count -lt $TOTAL) { Paso 'Levantando lo que este apagado'; Levantar | Out-Null; Esperar-Sanos | Out-Null }
+}
+if ($Reparar) { Reparar-Todo }
+
+$f = Chequeo
+if ($f -gt 0) {
+  Aviso "$f chequeos fallaron: intento repararlo automaticamente"
+  Reparar-Todo -Forzar
+  $f = Chequeo
+}
+if ($f -gt 0) {
+  Mal "Quedan $f chequeos fallando. Revisa los mensajes de arriba (internet, Docker, reloj) y ejecuta 5-REPARAR.bat."
+  if ($Verificar -or $SinDemo -or $Reparar) { Salir 1 }
+} else { Titulo 'TODO LISTO: la solucion esta sana y lista para la demo' }
+if ($Verificar -or $SinDemo -or $Reparar) {
+  Info 'Frontend http://localhost:4200  |  Kafka UI http://localhost:8080  |  RabbitMQ http://localhost:15672'
+  Salir 0
+}
+
 $envDemo = Get-Content (Join-Path $demo '.env.demo') | Where-Object { $_ -match '=' -and $_ -notmatch '^#' } | ConvertFrom-StringData
 $rabbitAuth = @{ Authorization = 'Basic ' + [Convert]::ToBase64String([Text.Encoding]::ASCII.GetBytes("$($envDemo.RABBITMQ_USER):$($envDemo.RABBITMQ_PASSWORD)")) }
 
@@ -362,3 +550,4 @@ Info "Frontend  http://localhost:4200   |  Kafka UI  http://localhost:8080   |  
 Info "Repetir la demo:   powershell -ExecutionPolicy Bypass -File `"$PSCommandPath`" -SoloDemo -Carpeta `"$Carpeta`""
 Info "Detener todo:      powershell -ExecutionPolicy Bypass -File `"$PSCommandPath`" -Bajar -Carpeta `"$Carpeta`""
 Write-Host ''
+exit 0
