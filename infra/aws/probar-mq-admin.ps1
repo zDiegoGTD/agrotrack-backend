@@ -19,16 +19,21 @@
 param(
   [string]$Token,
   [switch]$Pausa,
-  [string]$TenantId = '74c11418-e5f3-4253-9755-b665d755321c',
+  # Por defecto el API Gateway de AWS; en la demo local, http://localhost:8000 (ms-agrotrack-gateway)
+  [string]$Base,
+  [string]$TenantId = 'e69caae6-a22e-4fe8-a4f9-b2193f71d249',
   # App de la API: su scope es el que valida el Gateway
-  [string]$ClientId = '44f417b1-ff99-4463-974a-56bb29cb66dd',
+  [string]$ClientId = '0854db31-d5a2-4c91-b41c-1da9e7393c52',
   # App del frontend (SPA) que inicia sesion con el codigo de dispositivo
-  [string]$SpaClientId = '3406ecc1-064d-4ef5-ac27-ad91afa6f00c'
+  [string]$SpaClientId = '50194be6-68b9-4337-87a2-1c8cc3c23b18'
 )
 $ErrorActionPreference = 'Continue'
-$root = Split-Path (Split-Path $PSScriptRoot -Parent) -Parent
-$hosts = Get-Content (Join-Path $root 'infra\.aws-hosts.json') -Raw | ConvertFrom-Json
-$api = "$($hosts.gateway)/api/mq"
+if (-not $Base) {
+  $root = Split-Path (Split-Path $PSScriptRoot -Parent) -Parent
+  $hosts = Get-Content (Join-Path $root 'infra\.aws-hosts.json') -Raw | ConvertFrom-Json
+  $Base = $hosts.gateway
+}
+$api = "$($Base.TrimEnd('/'))/api/mq"
 $fallos = 0
 
 function Llamar([string]$metodo, [string]$url, [string]$tok, $cuerpo = $null) {

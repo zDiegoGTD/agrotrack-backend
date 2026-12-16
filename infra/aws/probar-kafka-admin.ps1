@@ -23,11 +23,11 @@ param(
   [switch]$Pausa,
   # Por defecto el API Gateway de AWS; en local, la URL del servicio o del BFF
   [string]$Base,
-  [string]$TenantId = '74c11418-e5f3-4253-9755-b665d755321c',
+  [string]$TenantId = 'e69caae6-a22e-4fe8-a4f9-b2193f71d249',
   # App de la API: su scope es el que valida el Gateway
-  [string]$ClientId = '44f417b1-ff99-4463-974a-56bb29cb66dd',
+  [string]$ClientId = '0854db31-d5a2-4c91-b41c-1da9e7393c52',
   # App del frontend (SPA) que inicia sesion con el codigo de dispositivo
-  [string]$SpaClientId = '3406ecc1-064d-4ef5-ac27-ad91afa6f00c'
+  [string]$SpaClientId = '50194be6-68b9-4337-87a2-1c8cc3c23b18'
 )
 $ErrorActionPreference = 'Continue'
 if (-not $Base) {

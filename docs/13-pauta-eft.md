@@ -110,6 +110,21 @@ cd infra\demo; .\levantar.ps1
 | Kafka UI | http://localhost:8080 |
 | Contenedores | `docker ps` (unos 22) |
 
+**Identidad (tenant MiTest777):** AgroTrack API `0854db31-…` (roles, scope
+`access_as_user`, tokens v2, asignación requerida) y AgroTrack Web `50194be6-…`
+(SPA, `localhost:4200`, preautorizada). Usuarios: `li.peralta@duocuc.cl` (4 roles),
+`jefe.acopio@MiTest777.onmicrosoft.com` (OPERADOR), `productor@…` (CLIENTE) y
+`auditor@…` (AUDITOR). Un usuario nuevo entra como *pendiente* hasta que el
+ADMIN lo aprueba en **Usuarios** (registro al primer ingreso).
+
+**Scripts de respaldo** (token copiado de DevTools, sin "Bearer"):
+
+| Script | Qué demuestra |
+|---|---|
+| `.\ensayo.ps1 -Token …` | Los 5 pasos: token → pedido en Postgres → RabbitMQ y DLQ → Kafka con clave, partición, offset y lag de los dos grupos |
+| `.\probar-gateway.ps1 -Token …` | 401 sin token o alterado, 200 válido, 404 ruta no declarada |
+| `.\probar-admin.ps1 -Token …` | IE9 y IE12: 14 casos de `mq-admin` y 15 de `kafka-admin` |
+
 1. **Login**: abrir http://localhost:4200 en incógnito → Microsoft → volver con
    sesión. En DevTools → Network mostrar el `Authorization: Bearer` hacia
    `localhost:8000` y pegar el token en jwt.ms (`iss`, `aud`, `roles`, `scp`, `exp`).
