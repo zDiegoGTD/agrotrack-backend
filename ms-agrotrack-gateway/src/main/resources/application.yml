@@ -1,0 +1,80 @@
+spring:
+  application:
+    name: ms-agrotrack-gateway
+  profiles:
+    default: local
+
+agrotrack:
+  gateway:
+    bff-url: ${BFF_URL:http://localhost:8081}
+    # Cabecera X-Origen-Gateway: el BFF solo acepta trafico que la traiga
+    secreto: ${GATEWAY_SECRETO:}
+    scope: access_as_user
+    origenes: ${CORS_ORIGENES:http://localhost:4200}
+    # Una ruta por endpoint del backend (METODO ruta). Lo demas -> 404.
+    rutas:
+      - "GET /api/me"
+      - "POST /api/deliveries"
+      - "GET /api/deliveries"
+      - "GET /api/deliveries/{id}"
+      - "PUT /api/deliveries/{id}/status"
+      - "GET /api/deliveries/{id}/transiciones"
+      - "GET /api/catalog/bodegas"
+      - "POST /api/catalog/bodegas"
+      - "GET /api/catalog/bodegas/{id}"
+      - "PUT /api/catalog/bodegas/{id}"
+      - "POST /api/catalog/bodegas/{id}/capacidad/reservar"
+      - "POST /api/catalog/bodegas/{id}/capacidad/liberar"
+      - "GET /api/catalog/productos"
+      - "POST /api/catalog/productos"
+      - "GET /api/catalog/productos/{id}"
+      - "PUT /api/catalog/productos/{id}"
+      - "GET /api/catalog/services"
+      - "POST /api/catalog/services"
+      - "GET /api/catalog/services/{id}"
+      - "PUT /api/catalog/services/{id}"
+      - "GET /api/audit/events"
+      - "GET /api/audit/deliveries/{codigo}/timeline"
+      - "GET /api/report/kpis"
+      - "GET /api/report/top-services"
+      - "GET /api/report/top-productos"
+      - "GET /api/report/actividad"
+      - "POST /api/users/sincronizar"
+      - "GET /api/users"
+      - "GET /api/users/me"
+      - "GET /api/users/{id}"
+      - "PUT /api/users/{id}/estado"
+      - "PUT /api/users/{id}/perfil"
+      - "GET /api/mq/topology"
+      - "GET /api/mq/protegidos"
+      - "POST /api/mq/queues"
+      - "GET /api/mq/queues/{nombre}"
+      - "DELETE /api/mq/queues/{nombre}"
+      - "DELETE /api/mq/queues/{nombre}/mensajes"
+      - "POST /api/mq/exchanges"
+      - "DELETE /api/mq/exchanges/{nombre}"
+      - "POST /api/mq/bindings"
+      - "DELETE /api/mq/bindings"
+      - "GET /api/kafka/topics"
+      - "POST /api/kafka/topics"
+      - "GET /api/kafka/topics/{nombre}"
+      - "DELETE /api/kafka/topics/{nombre}"
+      - "PATCH /api/kafka/topics/{nombre}/config"
+      - "POST /api/kafka/topics/{nombre}/particiones"
+      - "GET /api/kafka/protegidos"
+      - "GET /api/kafka/consumer-groups"
+      - "GET /api/kafka/consumer-groups/{grupo}"
+      - "POST /api/kafka/consumer-groups/{grupo}/topics/{topico}/offsets"
+
+server:
+  port: ${SERVER_PORT:8000}
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info,gateway
+  endpoint:
+    health:
+      probes:
+        enabled: true

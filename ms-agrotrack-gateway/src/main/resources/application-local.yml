@@ -1,0 +1,8 @@
+# Tokens de desarrollo (infra/local/jwt/mint.mjs)
+spring:
+  security:
+    oauth2:
+      resourceserver:
+        jwt:
+          public-key-location: classpath:jwt/local-public.pem
+          audiences: api://agrotrack-local

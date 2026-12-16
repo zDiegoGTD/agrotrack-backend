@@ -25,7 +25,10 @@ el JWT en cada llamada al Gateway, y lectura de `roles`/`scp` desde
 [`infra/apps/compose.yml`](../infra/apps/compose.yml)) y servido por HTTPS a
 través del Gateway ([`gateway-frontend.ps1`](../infra/aws/gateway-frontend.ps1)).
 
-### API Manager (AWS API Gateway)
+### API Manager (AWS API Gateway; en la demo local, `ms-agrotrack-gateway`)
+
+En local el mismo contrato lo cumple [`ms-agrotrack-gateway`](../ms-agrotrack-gateway): 52 rutas en `application.yml`, authorizer JWT en `SeguridadConfig` (firma por JWKS de Azure, issuer, audience, exp y scope `access_as_user`), CORS solo para `localhost:4200` y la cabecera `X-Origen-Gateway`.
+
 
 | Requisito | Dónde |
 |---|---|
@@ -80,27 +83,50 @@ elástica en apps ([`crear.ps1`](../infra/aws/crear.ps1)). **Toda la solución
 corre en Docker Compose**: apps (Postgres, 9 microservicios y frontend),
 RabbitMQ y Kafka, cada stack en su instancia ([infra/README.md](../infra/README.md)).
 
-## 2. Guion del flujo (demo)
+**Demo local (AWS cerrado):** [`infra/demo/levantar.ps1`](../infra/demo/levantar.ps1)
+combina esos mismos tres compose más [`infra/demo/compose.yml`](../infra/demo/compose.yml)
+(gateway, frontend en :4200 y límites de memoria) en un solo proyecto de
+Docker Compose: Postgres, RabbitMQ x2, Zookeeper x3, Kafka x3, Kafka UI,
+9 microservicios, gateway y frontend.
+
+## 2. Guion del flujo (demo LOCAL)
+
+> El módulo de AWS cerró antes del examen: la demo se expone en local. Se
+> levanta **la misma solución con los mismos compose de EC2** combinados en un
+> solo proyecto (`infra/demo`), y el API Gateway de AWS se reemplaza por
+> `ms-agrotrack-gateway` (Spring Cloud Gateway) con el mismo contrato: una ruta
+> por endpoint, authorizer JWT (firma, issuer, audience, exp y scope), CORS
+> acotado y la cabecera `X-Origen-Gateway` hacia el BFF. Azure AD sigue siendo real.
 
 ```powershell
-cd infra\aws; .\encender.ps1; .\abrir-demo.ps1
+cd infra\demo; .\levantar.ps1
 ```
 
-1. **Login**: abrir la Invoke URL en incógnito → Microsoft → volver con sesión.
-   En DevTools → Network mostrar el `Authorization: Bearer` y pegar el token en
-   jwt.ms (`iss`, `aud`, `roles`, `scp`, `exp`).
-2. **Validación**: `.\probar-jwt.ps1` → 401 sin token, 401 token alterado,
-   403 sin rol, 200 válido. Explicar que el BFF repite la validación.
-3. **Persistencia**: crear una entrega desde el frontend (`POST /api/deliveries`).
-   En la EC2: `docker exec -it at-postgres psql -U agro_deliveries -d agro_deliveries -c "select codigo, estado from entrega order by id desc limit 3;"`.
-4. **RabbitMQ**: Management UI (`http://<ip-mq>:15672`) → *Queues*: el mensaje
-   pasa por `q.cmd.email` y se consume. Para el fallo: publicar un mensaje
-   inválido desde la UI (*Publish message* en `q.cmd.email`) → aparece en
-   `q.cmd.email.dlq` y en `docker logs at-notify | grep dlq`.
-5. **Kafka**: Kafka UI (`http://<ip-kafka>:8080`) → *Topics →
-   deliveries.events → Messages*: clave = código de la entrega, partición y
-   offset. *Consumers*: `audit-consumer` y `report-consumer` con su lag (0 si
-   están al día; detener `at-report` y crear otra entrega para mostrar lag 1).
+| Qué | Dónde |
+|---|---|
+| Frontend (MSAL) | http://localhost:4200 |
+| API Manager (gateway) | http://localhost:8000 |
+| RabbitMQ Management | http://localhost:15672 (nodo 1) y :15673 (nodo 2) — usuario `agrotrack` |
+| Kafka UI | http://localhost:8080 |
+| Contenedores | `docker ps` (unos 22) |
+
+1. **Login**: abrir http://localhost:4200 en incógnito → Microsoft → volver con
+   sesión. En DevTools → Network mostrar el `Authorization: Bearer` hacia
+   `localhost:8000` y pegar el token en jwt.ms (`iss`, `aud`, `roles`, `scp`, `exp`).
+2. **Validación**: `.\probar-gateway.ps1` → 401 sin token, 401 token
+   alterado, 404 ruta no declarada, 200 con token válido. El BFF vuelve a
+   validar: `curl http://localhost:8081` ya no está expuesto, solo se entra por el gateway.
+3. **Persistencia**: crear una entrega desde el frontend. Luego:
+   `docker exec -it at-postgres psql -U agro_deliveries -d agro_deliveries -c "select codigo, estado from entrega order by id desc limit 3;"`.
+4. **RabbitMQ**: Management UI → *Overview* muestra los 2 nodos; *Queues*: el
+   mensaje pasa por `q.cmd.receipt`/`q.cmd.email` y se consume. Fallo: en
+   `q.cmd.email` → *Publish message* con cuerpo `{roto` → aparece en
+   `q.cmd.email.dlq`, y `docker logs at-notify | Select-String dlq`.
+5. **Kafka**: Kafka UI → *Brokers* (3) → *Topics → deliveries.events →
+   Messages*: clave = código de la entrega, partición y offset. *Consumers*:
+   `audit-consumer` y `report-consumer` con su lag. Para mostrar lag:
+   `docker stop at-report`, crear otra entrega (lag 1), `docker start at-report` (lag 0).
+   Tolerancia a fallos: `docker stop at-kafka-2` y el flujo sigue (min.insync=2).
 
 ## 3. Conceptos para explicar
 

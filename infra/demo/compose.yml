@@ -1,0 +1,70 @@
+# Demo EFT en un solo PC: se combina con los tres stacks de AWS en UN proyecto
+# de Docker Compose (mismos archivos que en EC2, sin duplicarlos):
+#
+#   docker compose -p agrotrack --env-file demo/.env.demo \
+#     -f mq/compose.yml -f kafka/compose.yml -f apps/compose.yml -f demo/compose.yml up -d --build
+#
+# (lo hace infra/demo/levantar.ps1). Aqui solo va lo que cambia en local:
+# el API Manager (en AWS era API Gateway), el frontend en :4200 y limites de memoria.
+# Las rutas relativas se resuelven desde infra/mq (el primer archivo).
+
+x-jvm: &jvm
+  JAVA_TOOL_OPTIONS: "-Xms64m -Xmx256m -XX:+UseSerialGC"
+
+services:
+  # ---- API Manager local: reemplaza a AWS API Gateway ----
+  gateway:
+    build: ../../ms-agrotrack-gateway
+    container_name: at-gateway
+    restart: unless-stopped
+    ports: ["8000:8080"]
+    depends_on:
+      bff: { condition: service_healthy }
+    environment:
+      <<: *jvm
+      SPRING_PROFILES_ACTIVE: ${SPRING_PROFILE:-aws}
+      SERVER_PORT: 8080
+      BFF_URL: http://bff:8080
+      AZURE_ISSUER_URI: ${AZURE_ISSUER_URI}
+      AZURE_API_CLIENT_ID: ${AZURE_API_CLIENT_ID}
+      GATEWAY_SECRETO: ${GATEWAY_SECRETO}
+      CORS_ORIGENES: ${CORS_ORIGENES}
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://localhost:8080/actuator/health/readiness || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 20
+      start_period: 30s
+
+  # Frontend en :4200, el redirect URI registrado en Azure, apuntando al gateway
+  frontend:
+    build:
+      context: ../../frontend-agrotrack
+      args:
+        CONFIG: azure
+    ports: !override ["4200:8080"]
+
+  # El BFF ya no se expone: solo se llega a el por el gateway
+  bff:
+    ports: !reset []
+    environment: { <<: *jvm }
+
+  # El primer arranque de RabbitMQ en Docker Desktop puede tardar >2 min
+  rabbit-1: { healthcheck: { start_period: 120s, retries: 20 } }
+  rabbit-2: { healthcheck: { start_period: 120s, retries: 20 } }
+
+  # ---- limites de memoria para que entre todo en el PC ----
+  mq-admin:    { environment: { <<: *jvm } }
+  kafka-admin: { environment: { <<: *jvm } }
+  catalog:     { environment: { <<: *jvm } }
+  deliveries:  { environment: { <<: *jvm } }
+  notify:      { environment: { <<: *jvm } }
+  audit:       { environment: { <<: *jvm } }
+  report:      { environment: { <<: *jvm } }
+  users:       { environment: { <<: *jvm } }
+  kafka-1:     { environment: { KAFKA_HEAP_OPTS: "-Xms256m -Xmx512m" } }
+  kafka-2:     { environment: { KAFKA_HEAP_OPTS: "-Xms256m -Xmx512m" } }
+  kafka-3:     { environment: { KAFKA_HEAP_OPTS: "-Xms256m -Xmx512m" } }
+  zk-1:        { environment: { KAFKA_HEAP_OPTS: "-Xms64m -Xmx128m" } }
+  zk-2:        { environment: { KAFKA_HEAP_OPTS: "-Xms64m -Xmx128m" } }
+  zk-3:        { environment: { KAFKA_HEAP_OPTS: "-Xms64m -Xmx128m" } }

@@ -21,7 +21,8 @@ El frontend Angular vive en su propio repositorio:
 | `ms-agrotrack-users` | Cuentas: registro al primer ingreso, aprobación por el admin y ficha del productor |
 | `ms-agrotrack-mq-admin` | Declara la topología de RabbitMQ desde código y expone una API REST para crear y eliminar colas, exchanges y bindings |
 | `ms-agrotrack-kafka-admin` | Declara los tópicos de Kafka desde código |
-| `infra` | Docker Compose (local y por instancia EC2) y scripts de AWS |
+| `ms-agrotrack-gateway` | API Manager local (reemplaza a AWS API Gateway): una ruta por endpoint, JWT authorizer y CORS |
+| `infra` | Docker Compose (local, por instancia EC2 y `demo/` con todo junto) y scripts de AWS |
 | `docs` | Decisiones de arquitectura, contratos y guías |
 
 Cada microservicio es independiente: su propio `pom.xml`, su imagen Docker y
