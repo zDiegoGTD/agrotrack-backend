@@ -430,8 +430,8 @@ Paso 'Publico un mensaje roto en q.cmd.email para verlo llegar a la DLQ'
 $antes = (Invoke-RestMethod 'http://localhost:15672/api/queues/%2F/q.cmd.email.dlq' -Headers $rabbitAuth).messages
 $pub = @{ properties = @{}; routing_key = 'q.cmd.email'; payload = '{mensaje roto para la demo'; payload_encoding = 'string' } | ConvertTo-Json
 Invoke-RestMethod -Method Post 'http://localhost:15672/api/exchanges/%2F/amq.default/publish' -Headers $rabbitAuth -Body $pub -ContentType 'application/json' | Out-Null
-Start-Sleep 5
-$desp = (Invoke-RestMethod 'http://localhost:15672/api/queues/%2F/q.cmd.email.dlq' -Headers $rabbitAuth).messages
+$desp = $antes; $limite = (Get-Date).AddSeconds(25)
+do { Start-Sleep 2; $desp = (Invoke-RestMethod 'http://localhost:15672/api/queues/%2F/q.cmd.email.dlq' -Headers $rabbitAuth).messages } while ($desp -le $antes -and (Get-Date) -lt $limite)
 if ($desp -gt $antes) { Bien "q.cmd.email.dlq: $antes -> $desp mensajes" } else { Mal "la DLQ no cambio ($antes -> $desp)" }
 Paso 'El log del consumidor'
 D logs at-notify --since 2m | Select-String -Pattern 'dlq|DLQ|rechaz' | Select-Object -Last 4 | ForEach-Object { "   $_" }
