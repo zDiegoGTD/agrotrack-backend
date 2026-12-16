@@ -28,6 +28,18 @@ El frontend Angular vive en su propio repositorio:
 Cada microservicio es independiente: su propio `pom.xml`, su imagen Docker y
 su base de datos. Comparten repositorio, no código.
 
+## Demo del examen en cualquier PC (un solo script)
+
+Solo requiere Windows + Docker Desktop. Descarga backend y frontend, levanta
+los 21 contenedores y recorre la pauta IE1..IE12 con pausas:
+
+```powershell
+iwr https://raw.githubusercontent.com/zDiegoGTD/agrotrack-backend/main/demo-eft.ps1 -OutFile demo-eft.ps1
+powershell -ExecutionPolicy Bypass -File .\demo-eft.ps1
+```
+
+`-SoloDemo` repite la demo sobre lo ya levantado; `-Bajar` detiene todo.
+
 ## Arrancar en local
 
 ```bash
